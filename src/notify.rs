@@ -202,7 +202,13 @@ fn send(summary: &str, body: &str, device_label: &str, desktop_enabled: bool) {
             info!("desktop notification sent");
         }
         Err(e) => {
-            warn!(error = %e, "failed to send desktop notification (no display server?)");
+            warn!(
+                error = %e,
+                "failed to send desktop notification \
+                 (D-Bus session bus rejects root — do not run as root/sudo; \
+                 install dist/99-billboard.rules or run sudo scripts/fix-permissions.sh \
+                 to grant USB access, then run billboardd as your regular user)"
+            );
         }
     }
 }
