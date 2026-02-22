@@ -1,0 +1,12 @@
+[Unit]
+Description=USB Billboard Device Notification Daemon
+Documentation=https://github.com/user/billboardd
+
+[Service]
+Type=notify
+ExecStart=/usr/bin/billboardd
+Restart=on-failure
+WatchdogSec=60
+
+[Install]
+WantedBy=default.target

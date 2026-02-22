@@ -1,0 +1,17 @@
+[package]
+name = "billboardd"
+version = "0.1.0"
+edition = "2021"
+description = "USB Billboard device notification daemon for Linux"
+license = "MIT"
+
+[dependencies]
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+notify-rust = "4"
+nusb = "0.2"
+sd-notify = "0.4"
+tracing = "0.1"
+tracing-journald = "0.3"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+udev = "0.9"

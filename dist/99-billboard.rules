@@ -1,0 +1,2 @@
+# Allow non-root access to USB Billboard devices (class 0x11)
+ACTION=="add", SUBSYSTEM=="usb", ATTR{bDeviceClass}=="11", MODE="0664", TAG+="uaccess"
