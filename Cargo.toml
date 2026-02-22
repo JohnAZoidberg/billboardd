@@ -10,6 +10,7 @@ anyhow = "1"
 clap = { version = "4", features = ["derive"] }
 notify-rust = "4"
 nusb = "0.2"
+rustix = { version = "1", features = ["event"] }
 sd-notify = "0.4"
 tracing = "0.1"
 tracing-journald = "0.3"

@@ -1,8 +1,9 @@
 use std::ffi::OsStr;
+use std::os::unix::io::AsFd;
 
 use anyhow::{Context, Result};
 use nusb::MaybeFuture;
-use tracing::{debug, error, info, warn};
+use tracing::{debug, error, info};
 
 use crate::usb;
 
@@ -43,52 +44,74 @@ pub fn run(notify_enabled: bool) -> Result<()> {
 
     info!("monitoring for USB Billboard device events");
 
-    for event in socket.iter() {
-        match event.event_type() {
-            udev::EventType::Add => handle_udev_add(&event, notify_enabled),
-            udev::EventType::Remove => handle_udev_remove(&event),
-            _ => {}
+    // The udev monitor socket is non-blocking, so we must poll the fd
+    // before reading events.
+    let fd = socket.as_fd();
+    let mut poll_fd = [rustix::event::PollFd::new(
+        &fd,
+        rustix::event::PollFlags::IN,
+    )];
+
+    loop {
+        // Block until the socket has data
+        if let Err(e) = rustix::event::poll(&mut poll_fd, None) {
+            if e == rustix::io::Errno::INTR {
+                continue;
+            }
+            return Err(anyhow::anyhow!("poll failed: {e}"));
+        }
+
+        // Drain all pending events
+        for event in socket.iter() {
+            match event.event_type() {
+                udev::EventType::Add => handle_udev_add(&event, notify_enabled),
+                udev::EventType::Remove => handle_udev_remove(&event),
+                _ => {}
+            }
         }
     }
-
-    Ok(())
 }
 
 fn handle_udev_add(event: &udev::Event, notify_enabled: bool) {
-    // Only handle usb_device devtype (skip interfaces, endpoints, etc.)
     let devtype = event.property_value("DEVTYPE");
-    if devtype != Some(OsStr::new("usb_device")) {
+
+    // For usb_device events: look up the device via nusb and check descriptors.
+    // This handles both pure Billboard devices (class 0x11) and composite devices
+    // where Billboard is an interface class.
+    if devtype == Some(OsStr::new("usb_device")) {
+        let Some(info) = find_nusb_device(event) else {
+            return;
+        };
+        if !usb::is_billboard(&info) {
+            return;
+        }
+        let sysname = event.sysname().to_string_lossy();
+        info!(sysname = %sysname, "Billboard device added");
+        handle_billboard_device(&info, notify_enabled);
         return;
     }
 
-    if !is_billboard_event(event) {
-        return;
+    // For usb_interface events: catch composite devices where the Billboard
+    // interface appears after the device-level event. Look up the parent device.
+    if devtype == Some(OsStr::new("usb_interface")) {
+        if event.property_value("bInterfaceClass") != Some(OsStr::new("11")) {
+            return;
+        }
+        let Some(info) = find_nusb_device(event) else {
+            return;
+        };
+        let sysname = event.sysname().to_string_lossy();
+        info!(sysname = %sysname, "Billboard interface added");
+        handle_billboard_device(&info, notify_enabled);
     }
-
-    let sysname = event.sysname().to_string_lossy();
-    info!(sysname = %sysname, "Billboard device added");
-
-    // Find the corresponding nusb device by bus/address from sysfs
-    let Some(info) = find_nusb_device(event) else {
-        warn!(sysname = %sysname, "could not find nusb device for Billboard event");
-        return;
-    };
-
-    handle_billboard_device(&info, notify_enabled);
 }
 
 fn handle_udev_remove(event: &udev::Event) {
-    let devtype = event.property_value("DEVTYPE");
-    if devtype != Some(OsStr::new("usb_device")) {
-        return;
+    // On remove, the device is already gone so we can only check udev properties.
+    if has_billboard_class(event) {
+        let sysname = event.sysname().to_string_lossy();
+        info!(sysname = %sysname, "Billboard device removed");
     }
-
-    if !is_billboard_event(event) {
-        return;
-    }
-
-    let sysname = event.sysname().to_string_lossy();
-    info!(sysname = %sysname, "Billboard device removed");
 }
 
 fn handle_billboard_device(info: &nusb::DeviceInfo, notify_enabled: bool) {
@@ -120,26 +143,19 @@ fn handle_billboard_device(info: &nusb::DeviceInfo, notify_enabled: bool) {
     }
 }
 
-/// Check if a udev event is for a Billboard device.
-///
-/// Checks the device class from udev properties. The property `bDeviceClass`
-/// is a hex string (e.g., "11" for Billboard).
-fn is_billboard_event(event: &udev::Event) -> bool {
+/// Check udev properties for Billboard class (used for remove events where
+/// the device is already gone and we can't query nusb).
+fn has_billboard_class(event: &udev::Event) -> bool {
     if let Some(class_str) = event.property_value("bDeviceClass") {
         if class_str == OsStr::new("11") {
             return true;
         }
     }
-
-    // For composite devices (class 00), we'd need to check interface classes.
-    // The udev event for the device itself won't have interface info, but
-    // interface add events will fire separately. For those, check bInterfaceClass.
     if let Some(iface_class) = event.property_value("bInterfaceClass") {
         if iface_class == OsStr::new("11") {
             return true;
         }
     }
-
     false
 }
 
